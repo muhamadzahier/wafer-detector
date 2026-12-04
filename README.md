@@ -1,6 +1,8 @@
 # Wafer Defect Detector
 
-![Wafer Defect Detector demo](assets/ui_screenshot.png)
+![Wafer Defect Detector demo](assets/demo.gif)
+
+Short demo: draw a wafer and run the presets.
 
 A browser based semiconductor wafer defect detector. It runs two ONNX models locally in the browser with no backend server. The model is called WaferMoEFormer.
 
@@ -110,6 +112,7 @@ The V2 FP32 ONNX file is not included in the repository, so its latency is not l
 | code/waferdetectormodelcode.ipynb | V1 notebook |
 | code/waferdetectormodelv2code.ipynb | V2 notebook |
 | assets/model_v2/ | V2 result images |
+| assets/demo.gif | Short demo GIF |
 | assets/ui_screenshot.png | Web app screenshot |
 | attention_maps.png | V1 attention sample |
 | LICENSE | Project license |
