@@ -122,6 +122,14 @@
     <div id="probList"></div>
   </div>
 
+  <div class="box" id="sampleCheck" style="display: none">
+    <p><strong>Prediction check</strong></p>
+    <p><strong>True label:</strong> <span id="trueLabel"></span></p>
+    <p><strong>Prediction:</strong> <span id="predictedLabel"></span></p>
+    <p><strong>Confidence:</strong> <span id="predictedConfidence"></span></p>
+    <p><strong>Result:</strong> <span id="predictedCheck"></span></p>
+  </div>
+
   <div class="box">
     <p><strong>Fix Suggestions</strong></p>
     <div id="fixList"></div>
@@ -137,8 +145,7 @@
       "Center": "Check spin coat, EUV focus, or center gas flow",
       "Donut": "Check coat module and resist batch",
       "Edge Ring": "Check chamber edge ring hardware",
-      "Edge-Loc": "Check local edge clamp or wafer edge handling",
-      "Edge-Ring": "Check chamber edge ring hardware",
+      "Edge Loc": "Check local edge clamp or wafer edge handling",
       "Loc": "Check local particle drop or reticle spot",
       "Scratch": "Check robot handler path or polishing pad",
       "Random": "Check cleanroom filter and wet clean bath"
@@ -151,12 +158,13 @@
       },
       v2: {
         path: "./model/wafer_moe_v2_int8_attn.onnx",
-        labels: ["Center", "Donut", "Edge-Loc", "Edge-Ring", "Loc", "Scratch", "Random"]
+        labels: ["Center", "Donut", "Edge Loc", "Edge Ring", "Loc", "Scratch", "Random"]
       }
     };
 
     let session = null;
     let currentModel = "v1";
+    let sampleTrueLabels = null;
     let currentLabels = MODEL_INFO.v1.labels;
     let lastRealSample = {};
     let wafer = new Float32Array(SIZE * SIZE);
@@ -166,7 +174,7 @@
     Object.keys(REAL_SAMPLES).forEach((name) => {
       const option = document.createElement("option");
       option.value = name;
-      option.textContent = name;
+      option.textContent = name.replace(/-/g, " ");
       realSampleSelect.appendChild(option);
     });
     realSampleSelect.value = "Scratch";
@@ -339,6 +347,50 @@
       return 255 * clamp01(1.5 - Math.abs(4 * value - 1));
     }
 
+    function clearSampleCheck() {
+      sampleTrueLabels = null;
+      document.getElementById("sampleCheck").style.display = "none";
+    }
+
+    function updateSampleCheck(probs) {
+      if (!sampleTrueLabels) return;
+
+      const active = [];
+      for (let i = 0; i < currentLabels.length; i++) {
+        if ((probs[i] || 0) > 0.5) active.push(currentLabels[i]);
+      }
+
+      const trueIsClean = sampleTrueLabels.length === 0;
+      const same =
+        active.length === sampleTrueLabels.length &&
+        active.every((label) => sampleTrueLabels.includes(label));
+      const prediction = active.length ? active.join(" + ") : "Clean";
+
+      let confidence = 0;
+      if (same && trueIsClean) {
+        confidence = 1 - Math.max(...probs);
+      } else if (same) {
+        confidence = Math.min(
+          ...sampleTrueLabels.map((label) => probs[currentLabels.indexOf(label)] || 0)
+        );
+      } else if (active.length) {
+        confidence = Math.max(
+          ...active.map((label) => probs[currentLabels.indexOf(label)] || 0)
+        );
+      } else {
+        confidence = Math.max(...probs);
+      }
+
+      document.getElementById("trueLabel").textContent =
+        trueIsClean ? "Clean" : sampleTrueLabels.join(" + ");
+      document.getElementById("predictedLabel").textContent = prediction;
+      document.getElementById("predictedConfidence").textContent =
+        (confidence * 100).toFixed(1) + " percent";
+      document.getElementById("predictedCheck").textContent =
+        same ? "Correct" : "Wrong";
+      document.getElementById("sampleCheck").style.display = "block";
+    }
+
     async function runInference() {
       if (!session) return;
 
@@ -418,6 +470,8 @@
       if (found === 0) {
         fixEl.innerHTML = "<p>Clean wafer, no fix needed</p>";
       }
+
+      updateSampleCheck(probs);
     }
 
     function applyPreset(type) {
@@ -432,6 +486,7 @@
         return;
       }
 
+      clearSampleCheck();
       initWafer();
       if (type === "Mixed") {
         const shuffled = [...PRESET_DEFECTS].sort(() => 0.5 - Math.random());
@@ -456,8 +511,13 @@
       }
       lastRealSample[name] = index;
       const sample = pool[index];
+      sampleTrueLabels =
+        name === "Clean"
+          ? []
+          : name.split(" + ").map((label) => label.replace(/-/g, " "));
 
-      wafer.fill(0);      for (let y = 0; y < 52; y++) {
+      wafer.fill(0);
+      for (let y = 0; y < 52; y++) {
         for (let x = 0; x < 52; x++) {
           wafer[(y + 6) * SIZE + (x + 6)] = Number(sample.map[y * 52 + x]);
         }
@@ -479,6 +539,7 @@
     }
 
     function paintAt(e) {
+      clearSampleCheck();
       const rect = canvas.getBoundingClientRect();
       const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE);
       const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE);
@@ -554,6 +615,7 @@
         }
 
         URL.revokeObjectURL(image.src);
+        clearSampleCheck();
         renderWafer();
         runInference();
       };
@@ -569,6 +631,7 @@
       currentModel = version;
       currentLabels = info.labels;
       clearAttention();
+      clearSampleCheck();
       document.getElementById("anomalyRow").style.display = "none";
       document.getElementById("realSampleRow").style.display =
         version === "v2" ? "block" : "none";

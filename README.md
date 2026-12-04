@@ -32,6 +32,7 @@ Live Demo: https://muhamadzahier.github.io/wafer-detector/
 - Random real wafer on each V2 preset click
 - Random wafer button for any class
 - V2 anomaly score panel
+- Shows true label, prediction, confidence, and result for real samples
 
 ## Model Comparison
 
