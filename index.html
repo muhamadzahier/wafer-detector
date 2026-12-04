@@ -23,6 +23,18 @@
       margin-bottom: 10px;
       cursor: crosshair;
     }
+    .canvasRow {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin: 8px 0;
+    }
+    .canvasCol p {
+      margin-top: 0;
+    }
+    #attentionCanvas {
+      cursor: default;
+    }
     button, select {
       background: white;
       color: black;
@@ -53,14 +65,31 @@
   <div class="row">
     <label for="modelSelect"><strong>Model:</strong></label>
     <select id="modelSelect" onchange="switchModel()">
-      <option value="v1">Model v1 (wafer_moe_int8.onnx)</option>
-      <option value="v2">Model v2 (wafer_moe_v2_int8.onnx)</option>
+      <option value="v1">Model v1 (synthetic data)</option>
+      <option value="v2">Model v2 (real data)</option>
     </select>
   </div>
 
+  <p id="modelNote"></p>
   <p id="statusText">Loading model...</p>
-  <canvas id="waferCanvas" width="64" height="64"></canvas>
-  <p>Click and drag on the wafer to draw</p>
+
+  <div class="row">
+    <label for="penSize"><strong>Pen size:</strong></label>
+    <input id="penSize" type="number" min="1" max="15" value="3" style="width: 60px" />
+    <label for="imageInput"><strong>Upload image:</strong></label>
+    <input id="imageInput" type="file" accept="image/*" title="Best with a wafer map image. White is background, gray is pass, dark is fail." />
+  </div>
+
+  <div class="canvasRow">
+    <div class="canvasCol">
+      <canvas id="waferCanvas" width="64" height="64"></canvas>
+      <p>Click and drag on the wafer to draw</p>
+    </div>
+    <div class="canvasCol">
+      <canvas id="attentionCanvas" width="64" height="64"></canvas>
+      <p>Attention map</p>
+    </div>
+  </div>
 
   <div>
     <button onclick="applyPreset('Clean')">Clean</button>
@@ -72,8 +101,16 @@
     <button onclick="applyPreset('Mixed')">Mixed</button>
   </div>
 
+  <div class="row" id="realSampleRow" style="display: none">
+    <label for="realSampleSelect"><strong>Real sample:</strong></label>
+    <select id="realSampleSelect"></select>
+    <button onclick="loadRealSample()">Load real wafer</button>
+    <button onclick="loadRandomRealSample()">Random wafer</button>
+  </div>
+
   <div class="box">
     <p><strong>Speed:</strong> <span id="latencyVal">0 ms</span></p>
+    <p id="anomalyRow" style="display: none"><strong>Anomaly Score:</strong> <span id="anomalyVal" title="V2 reconstruction error. Lower is more normal.">n/a</span></p>
     <p><strong>Yield:</strong> <span id="yieldVal">0%</span></p>
     <p><strong>Center Zone:</strong> <span id="zCenter">0%</span></p>
     <p><strong>Mid Zone:</strong> <span id="zMid">0%</span></p>
@@ -90,30 +127,55 @@
     <div id="fixList"></div>
   </div>
 
+  <script src="./real_samples.js"></script>
   <script>
     const SIZE = 64;
     const CENTER = SIZE / 2;
     const RADIUS = SIZE / 2 - 2;
-    const DEFECTS = ["Center", "Donut", "Edge Ring", "Scratch", "Random"];
+    const PRESET_DEFECTS = ["Center", "Donut", "Edge Ring", "Scratch", "Random"];
     const FIX_TEXT = {
       "Center": "Check spin coat, EUV focus, or center gas flow",
       "Donut": "Check coat module and resist batch",
       "Edge Ring": "Check chamber edge ring hardware",
+      "Edge-Loc": "Check local edge clamp or wafer edge handling",
+      "Edge-Ring": "Check chamber edge ring hardware",
+      "Loc": "Check local particle drop or reticle spot",
       "Scratch": "Check robot handler path or polishing pad",
       "Random": "Check cleanroom filter and wet clean bath"
     };
 
-    const MODEL_PATHS = {
-      v1: "./model/wafer_moe_int8.onnx",
-      v2: "./model/wafer_moe_v2_int8.onnx"
+    const MODEL_INFO = {
+      v1: {
+        path: "./model/wafer_moe_int8_attn.onnx",
+        labels: ["Center", "Donut", "Edge Ring", "Scratch", "Random"]
+      },
+      v2: {
+        path: "./model/wafer_moe_v2_int8_attn.onnx",
+        labels: ["Center", "Donut", "Edge-Loc", "Edge-Ring", "Loc", "Scratch", "Random"]
+      }
     };
 
     let session = null;
+    let currentModel = "v1";
+    let currentLabels = MODEL_INFO.v1.labels;
+    let lastRealSample = {};
     let wafer = new Float32Array(SIZE * SIZE);
     let isDrawing = false;
 
+    const realSampleSelect = document.getElementById("realSampleSelect");
+    Object.keys(REAL_SAMPLES).forEach((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      realSampleSelect.appendChild(option);
+    });
+    realSampleSelect.value = "Scratch";
+
     const canvas = document.getElementById("waferCanvas");
     const ctx = canvas.getContext("2d");
+    const attentionCanvas = document.getElementById("attentionCanvas");
+    const actx = attentionCanvas.getContext("2d");
+    clearAttention();
 
     function initWafer() {
       for (let y = 0; y < SIZE; y++) {
@@ -193,6 +255,90 @@
       ctx.putImageData(imgData, 0, 0);
     }
 
+    function clearAttention() {
+      actx.fillStyle = "#222222";
+      actx.fillRect(0, 0, SIZE, SIZE);
+    }
+
+    function drawAttention(attn) {
+      if (!attn) {
+        clearAttention();
+        return;
+      }
+
+      const HEADS = 4;
+      const TOKENS = 64;
+      const GRID = 8;
+      const grid = new Float32Array(TOKENS);
+      let min = Infinity;
+      let max = -Infinity;
+
+      for (let k = 0; k < TOKENS; k++) {
+        let sum = 0;
+        for (let h = 0; h < HEADS; h++) {
+          for (let q = 0; q < TOKENS; q++) {
+            sum += attn[(h * TOKENS + q) * TOKENS + k];
+          }
+        }
+        const value = sum / (HEADS * TOKENS);
+        grid[k] = value;
+        if (value < min) min = value;
+        if (value > max) max = value;
+      }
+
+      const range = max - min || 1;
+      const imgData = actx.createImageData(SIZE, SIZE);
+
+      for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+          const gx = (x * (GRID - 1)) / (SIZE - 1);
+          const gy = (y * (GRID - 1)) / (SIZE - 1);
+          const x0 = Math.floor(gx);
+          const y0 = Math.floor(gy);
+          const x1 = Math.min(GRID - 1, x0 + 1);
+          const y1 = Math.min(GRID - 1, y0 + 1);
+          const fx = gx - x0;
+          const fy = gy - y0;
+
+          const v00 = (grid[y0 * GRID + x0] - min) / range;
+          const v10 = (grid[y0 * GRID + x1] - min) / range;
+          const v01 = (grid[y1 * GRID + x0] - min) / range;
+          const v11 = (grid[y1 * GRID + x1] - min) / range;
+          const heat =
+            v00 * (1 - fx) * (1 - fy) +
+            v10 * fx * (1 - fy) +
+            v01 * (1 - fx) * fy +
+            v11 * fx * fy;
+
+          const baseValue = wafer[y * SIZE + x];
+          const base = baseValue === 0 ? 18 : (baseValue === 1 ? 150 : 245);
+          const alpha = 0.55;
+          const p = (y * SIZE + x) * 4;
+          imgData.data[p] = Math.round(base * (1 - alpha) + jetRed(heat) * alpha);
+          imgData.data[p + 1] = Math.round(base * (1 - alpha) + jetGreen(heat) * alpha);
+          imgData.data[p + 2] = Math.round(base * (1 - alpha) + jetBlue(heat) * alpha);
+          imgData.data[p + 3] = 255;
+        }
+      }
+      actx.putImageData(imgData, 0, 0);
+    }
+
+    function clamp01(value) {
+      return Math.max(0, Math.min(1, value));
+    }
+
+    function jetRed(value) {
+      return 255 * clamp01(1.5 - Math.abs(4 * value - 3));
+    }
+
+    function jetGreen(value) {
+      return 255 * clamp01(1.5 - Math.abs(4 * value - 2));
+    }
+
+    function jetBlue(value) {
+      return 255 * clamp01(1.5 - Math.abs(4 * value - 1));
+    }
+
     async function runInference() {
       if (!session) return;
 
@@ -208,11 +354,20 @@
 
       const logits = results.defect_logits.data;
       const probs = Array.from(logits).map((v) => 1 / (1 + Math.exp(-v)));
-      updateResults(probs, latency);
+      const anomaly = results.anomaly_score
+        ? Number(results.anomaly_score.data[0])
+        : null;
+      const attention = results.attn_weights ? results.attn_weights.data : null;
+      updateResults(probs, latency, anomaly);
+      drawAttention(attention);
     }
 
-    function updateResults(probs, latency) {
+    function updateResults(probs, latency, anomaly) {
       document.getElementById("latencyVal").textContent = latency + " ms";
+      document.getElementById("anomalyRow").style.display =
+        anomaly === null ? "none" : "block";
+      document.getElementById("anomalyVal").textContent =
+        anomaly === null ? "n/a" : anomaly.toFixed(4);
 
       let total = 0;
       let fail = 0;
@@ -249,13 +404,14 @@
       fixEl.innerHTML = "";
 
       let found = 0;
-      DEFECTS.forEach((name, idx) => {
-        const pct = Math.round(probs[idx] * 100);
-        const active = probs[idx] > 0.5;
+      currentLabels.forEach((name, idx) => {
+        const p = probs[idx] || 0;
+        const pct = (p * 100).toFixed(1);
+        const active = p > 0.5;
         probEl.innerHTML += `<p>${name}: ${pct}% ${active ? "(Detected)" : ""}</p>`;
         if (active) {
           found++;
-          fixEl.innerHTML += `<p>${name}: ${FIX_TEXT[name]}</p>`;
+          fixEl.innerHTML += `<p>${name}: ${FIX_TEXT[name] || "Check process module"}</p>`;
         }
       });
 
@@ -265,9 +421,20 @@
     }
 
     function applyPreset(type) {
+      if (currentModel === "v2") {
+        if (type === "Mixed") {
+          const mixed = ["Donut + Edge-Ring", "Scratch + Edge-Ring", "Center + Loc", "Donut + Edge-Loc"];
+          realSampleSelect.value = mixed[Math.floor(Math.random() * mixed.length)];
+        } else {
+          realSampleSelect.value = type === "Edge Ring" ? "Edge-Ring" : type;
+        }
+        loadRealSample();
+        return;
+      }
+
       initWafer();
       if (type === "Mixed") {
-        const shuffled = [...DEFECTS].sort(() => 0.5 - Math.random());
+        const shuffled = [...PRESET_DEFECTS].sort(() => 0.5 - Math.random());
         addPattern(shuffled[0]);
         addPattern(shuffled[1]);
       } else if (type !== "Clean") {
@@ -277,14 +444,50 @@
       runInference();
     }
 
+    function loadRealSample() {
+      if (!session) return;
+      const name = realSampleSelect.value;
+      const pool = REAL_SAMPLES[name];
+      if (!pool || !pool.length) return;
+
+      let index = Math.floor(Math.random() * pool.length);
+      if (pool.length > 1 && index === lastRealSample[name]) {
+        index = (index + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length;
+      }
+      lastRealSample[name] = index;
+      const sample = pool[index];
+
+      wafer.fill(0);      for (let y = 0; y < 52; y++) {
+        for (let x = 0; x < 52; x++) {
+          wafer[(y + 6) * SIZE + (x + 6)] = Number(sample.map[y * 52 + x]);
+        }
+      }
+      renderWafer();
+      runInference();
+    }
+
+    function loadRandomRealSample() {
+      const names = Object.keys(REAL_SAMPLES);
+      const name = names[Math.floor(Math.random() * names.length)];
+      realSampleSelect.value = name;
+      loadRealSample();
+    }
+
+    function getPenSize() {
+      const value = Number(document.getElementById("penSize").value);
+      return Math.max(1, Math.min(15, value || 3));
+    }
+
     function paintAt(e) {
       const rect = canvas.getBoundingClientRect();
       const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE);
       const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx;
-          const ny = y + dy;
+      const brush = getPenSize();
+      const start = -Math.floor((brush - 1) / 2);
+      for (let dy = 0; dy < brush; dy++) {
+        for (let dx = 0; dx < brush; dx++) {
+          const nx = x + start + dx;
+          const ny = y + start + dy;
           if (nx >= 0 && nx < SIZE && ny >= 0 && ny < SIZE) {
             if (wafer[ny * SIZE + nx] > 0) {
               wafer[ny * SIZE + nx] = 2.0;
@@ -309,12 +512,74 @@
       }
     });
 
+    document.getElementById("imageInput").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+
+      const image = new Image();
+      image.onload = () => {
+        const off = document.createElement("canvas");
+        off.width = SIZE;
+        off.height = SIZE;
+        const octx = off.getContext("2d");
+        octx.fillStyle = "#ffffff";
+        octx.fillRect(0, 0, SIZE, SIZE);
+
+        const scale = Math.min(1, SIZE / Math.max(image.width, image.height));
+        const width = Math.max(1, Math.round(image.width * scale));
+        const height = Math.max(1, Math.round(image.height * scale));
+        octx.imageSmoothingEnabled = scale < 1;
+        octx.drawImage(
+          image,
+          Math.floor((SIZE - width) / 2),
+          Math.floor((SIZE - height) / 2),
+          width,
+          height
+        );
+
+        const pixels = octx.getImageData(0, 0, SIZE, SIZE).data;
+        for (let i = 0; i < SIZE * SIZE; i++) {
+          const alpha = pixels[i * 4 + 3];
+          const lum =
+            0.299 * pixels[i * 4] +
+            0.587 * pixels[i * 4 + 1] +
+            0.114 * pixels[i * 4 + 2];
+          if (alpha < 20 || lum > 235) {
+            wafer[i] = 0;
+          } else if (lum > 110) {
+            wafer[i] = 1;
+          } else {
+            wafer[i] = 2;
+          }
+        }
+
+        URL.revokeObjectURL(image.src);
+        renderWafer();
+        runInference();
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(image.src);
+        alert("Could not load image");
+      };
+      image.src = URL.createObjectURL(file);
+    });
+
     async function loadModel(version = "v1", runOnCurrentWafer = false) {
-      const modelUrl = MODEL_PATHS[version];
+      const info = MODEL_INFO[version];
+      currentModel = version;
+      currentLabels = info.labels;
+      clearAttention();
+      document.getElementById("anomalyRow").style.display = "none";
+      document.getElementById("realSampleRow").style.display =
+        version === "v2" ? "block" : "none";
       document.getElementById("statusText").textContent =
-        `Loading ${version.toUpperCase()} (${modelUrl})...`;
+        `Loading ${version.toUpperCase()} (${info.path})...`;
+      document.getElementById("modelNote").textContent =
+        version === "v2"
+          ? "V2 uses 7 classes and was trained on real wafer maps. Each preset click loads a random real sample. Use the list below for more real samples."
+          : "V1 uses 5 classes and was trained on these synthetic presets. Each click draws a new random wafer.";
       try {
-        session = await ort.InferenceSession.create(modelUrl);
+        session = await ort.InferenceSession.create(info.path);
         document.getElementById("statusText").textContent =
           `Model ready (${version.toUpperCase()})`;
         if (runOnCurrentWafer) {
@@ -326,14 +591,14 @@
       } catch (err) {
         session = null;
         document.getElementById("statusText").textContent =
-          `Error loading ${modelUrl}`;
+          `Error loading ${info.path}`;
         console.error(err);
       }
     }
 
     function switchModel() {
       const selected = document.getElementById("modelSelect").value;
-      loadModel(selected, true);
+      loadModel(selected, false);
     }
 
     loadModel("v1", false);
