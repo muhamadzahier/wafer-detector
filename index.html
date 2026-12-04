@@ -23,7 +23,7 @@
       margin-bottom: 10px;
       cursor: crosshair;
     }
-    button {
+    button, select {
       background: white;
       color: black;
       border: 1px solid black;
@@ -33,6 +33,9 @@
     }
     button:hover {
       background: #eeeeee;
+    }
+    .row {
+      margin: 8px 0;
     }
     .box {
       border-top: 1px solid black;
@@ -46,8 +49,16 @@
 </head>
 <body>
   <h2>Wafer Defect Test</h2>
-  <p id="statusText">Loading model</p>
 
+  <div class="row">
+    <label for="modelSelect"><strong>Model:</strong></label>
+    <select id="modelSelect" onchange="switchModel()">
+      <option value="v1">Model v1 (wafer_moe_int8.onnx)</option>
+      <option value="v2">Model v2 (wafer_moe_v2_int8.onnx)</option>
+    </select>
+  </div>
+
+  <p id="statusText">Loading model...</p>
   <canvas id="waferCanvas" width="64" height="64"></canvas>
   <p>Click and drag on the wafer to draw</p>
 
@@ -92,6 +103,11 @@
       "Random": "Check cleanroom filter and wet clean bath"
     };
 
+    const MODEL_PATHS = {
+      v1: "./model/wafer_moe_int8.onnx",
+      v2: "./model/wafer_moe_v2_int8.onnx"
+    };
+
     let session = null;
     let wafer = new Float32Array(SIZE * SIZE);
     let isDrawing = false;
@@ -128,14 +144,26 @@
           if (dist > RADIUS) continue;
           const idx = y * SIZE + x;
 
-          if (name === "Center" && dist <= rDefect && Math.random() < 0.8) wafer[idx] = 2.0;
-          if (name === "Donut" && dist >= rInner && dist <= rOuter && Math.random() < 0.75) wafer[idx] = 2.0;
-          if (name === "Edge Ring" && dist >= rEdge && Math.random() < 0.85) wafer[idx] = 2.0;
-          if (name === "Scratch") {
-            const lineDist = Math.abs((x - CENTER) * Math.cos(angle) + (y - CENTER) * Math.sin(angle) - offset);
-            if (lineDist < lineThick && Math.random() < 0.85) wafer[idx] = 2.0;
+          if (name === "Center" && dist <= rDefect && Math.random() < 0.8) {
+            wafer[idx] = 2.0;
           }
-          if (name === "Random" && Math.random() < randDensity) wafer[idx] = 2.0;
+          if (name === "Donut" && dist >= rInner && dist <= rOuter && Math.random() < 0.75) {
+            wafer[idx] = 2.0;
+          }
+          if (name === "Edge Ring" && dist >= rEdge && Math.random() < 0.85) {
+            wafer[idx] = 2.0;
+          }
+          if (name === "Scratch") {
+            const lineDist = Math.abs(
+              (x - CENTER) * Math.cos(angle) + (y - CENTER) * Math.sin(angle) - offset
+            );
+            if (lineDist < lineThick && Math.random() < 0.85) {
+              wafer[idx] = 2.0;
+            }
+          }
+          if (name === "Random" && Math.random() < randDensity) {
+            wafer[idx] = 2.0;
+          }
         }
       }
     }
@@ -146,11 +174,20 @@
         const v = wafer[i];
         const p = i * 4;
         if (v === 0) {
-          imgData.data[p] = 255; imgData.data[p+1] = 255; imgData.data[p+2] = 255; imgData.data[p+3] = 255;
+          imgData.data[p] = 255;
+          imgData.data[p + 1] = 255;
+          imgData.data[p + 2] = 255;
+          imgData.data[p + 3] = 255;
         } else if (v === 1) {
-          imgData.data[p] = 210; imgData.data[p+1] = 210; imgData.data[p+2] = 210; imgData.data[p+3] = 255;
+          imgData.data[p] = 210;
+          imgData.data[p + 1] = 210;
+          imgData.data[p + 2] = 210;
+          imgData.data[p + 3] = 255;
         } else {
-          imgData.data[p] = 0; imgData.data[p+1] = 0; imgData.data[p+2] = 0; imgData.data[p+3] = 255;
+          imgData.data[p] = 0;
+          imgData.data[p + 1] = 0;
+          imgData.data[p + 2] = 0;
+          imgData.data[p + 3] = 255;
         }
       }
       ctx.putImageData(imgData, 0, 0);
@@ -158,8 +195,11 @@
 
     async function runInference() {
       if (!session) return;
+
       const inputData = new Float32Array(SIZE * SIZE);
-      for (let i = 0; i < SIZE * SIZE; i++) inputData[i] = wafer[i] / 2.0;
+      for (let i = 0; i < SIZE * SIZE; i++) {
+        inputData[i] = wafer[i] / 2.0;
+      }
 
       const tensor = new ort.Tensor("float32", inputData, [1, 1, SIZE, SIZE]);
       const t0 = performance.now();
@@ -167,16 +207,17 @@
       const latency = Math.round(performance.now() - t0);
 
       const logits = results.defect_logits.data;
-      const probs = Array.from(logits).map(v => 1 / (1 + Math.exp(-v)));
-
+      const probs = Array.from(logits).map((v) => 1 / (1 + Math.exp(-v)));
       updateResults(probs, latency);
     }
 
     function updateResults(probs, latency) {
       document.getElementById("latencyVal").textContent = latency + " ms";
 
-      let total = 0, fail = 0;
-      let zTot = [0, 0, 0], zFail = [0, 0, 0];
+      let total = 0;
+      let fail = 0;
+      let zTot = [0, 0, 0];
+      let zFail = [0, 0, 0];
 
       for (let y = 0; y < SIZE; y++) {
         for (let x = 0; x < SIZE; x++) {
@@ -184,29 +225,37 @@
           if (v === 0) continue;
           const dist = Math.hypot(x - CENTER, y - CENTER);
           const z = dist <= RADIUS * 0.35 ? 0 : (dist <= RADIUS * 0.75 ? 1 : 2);
-          total++; zTot[z]++;
-          if (v === 2) { fail++; zFail[z]++; }
+          total++;
+          zTot[z]++;
+          if (v === 2) {
+            fail++;
+            zFail[z]++;
+          }
         }
       }
 
-      document.getElementById("yieldVal").textContent = Math.round((1 - fail / total) * 100) + "%";
-      document.getElementById("zCenter").textContent = Math.round((1 - zFail[0] / zTot[0]) * 100) + "%";
-      document.getElementById("zMid").textContent = Math.round((1 - zFail[1] / zTot[1]) * 100) + "%";
-      document.getElementById("zEdge").textContent = Math.round((1 - zFail[2] / zTot[2]) * 100) + "%";
+      document.getElementById("yieldVal").textContent =
+        (total ? Math.round((1 - fail / total) * 100) : 0) + "%";
+      document.getElementById("zCenter").textContent =
+        (zTot[0] ? Math.round((1 - zFail[0] / zTot[0]) * 100) : 0) + "%";
+      document.getElementById("zMid").textContent =
+        (zTot[1] ? Math.round((1 - zFail[1] / zTot[1]) * 100) : 0) + "%";
+      document.getElementById("zEdge").textContent =
+        (zTot[2] ? Math.round((1 - zFail[2] / zTot[2]) * 100) : 0) + "%";
 
       const probEl = document.getElementById("probList");
       const fixEl = document.getElementById("fixList");
       probEl.innerHTML = "";
       fixEl.innerHTML = "";
-      let found = 0;
 
+      let found = 0;
       DEFECTS.forEach((name, idx) => {
         const pct = Math.round(probs[idx] * 100);
         const active = probs[idx] > 0.5;
-        probEl.innerHTML += "<p>" + name + ": " + pct + "% " + (active ? "(Detected)" : "") + "</p>";
+        probEl.innerHTML += `<p>${name}: ${pct}% ${active ? "(Detected)" : ""}</p>`;
         if (active) {
           found++;
-          fixEl.innerHTML += "<p>" + name + ": " + FIX_TEXT[name] + "</p>";
+          fixEl.innerHTML += `<p>${name}: ${FIX_TEXT[name]}</p>`;
         }
       });
 
@@ -234,31 +283,60 @@
       const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE);
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx, ny = y + dy;
+          const nx = x + dx;
+          const ny = y + dy;
           if (nx >= 0 && nx < SIZE && ny >= 0 && ny < SIZE) {
-            if (wafer[ny * SIZE + nx] > 0) wafer[ny * SIZE + nx] = 2.0;
+            if (wafer[ny * SIZE + nx] > 0) {
+              wafer[ny * SIZE + nx] = 2.0;
+            }
           }
         }
       }
       renderWafer();
     }
 
-    canvas.addEventListener("mousedown", (e) => { isDrawing = true; paintAt(e); });
-    canvas.addEventListener("mousemove", (e) => { if (isDrawing) paintAt(e); });
-    window.addEventListener("mouseup", () => { if (isDrawing) { isDrawing = false; runInference(); } });
+    canvas.addEventListener("mousedown", (e) => {
+      isDrawing = true;
+      paintAt(e);
+    });
+    canvas.addEventListener("mousemove", (e) => {
+      if (isDrawing) paintAt(e);
+    });
+    window.addEventListener("mouseup", () => {
+      if (isDrawing) {
+        isDrawing = false;
+        runInference();
+      }
+    });
 
-    async function loadModel() {
+    async function loadModel(version = "v1", runOnCurrentWafer = false) {
+      const modelUrl = MODEL_PATHS[version];
+      document.getElementById("statusText").textContent =
+        `Loading ${version.toUpperCase()} (${modelUrl})...`;
       try {
-        session = await ort.InferenceSession.create("./wafer_moe_int8.onnx");
-        document.getElementById("statusText").textContent = "Model ready";
-        applyPreset("Mixed");
+        session = await ort.InferenceSession.create(modelUrl);
+        document.getElementById("statusText").textContent =
+          `Model ready (${version.toUpperCase()})`;
+        if (runOnCurrentWafer) {
+          renderWafer();
+          await runInference();
+        } else {
+          applyPreset("Mixed");
+        }
       } catch (err) {
-        document.getElementById("statusText").textContent = "Error loading model";
+        session = null;
+        document.getElementById("statusText").textContent =
+          `Error loading ${modelUrl}`;
         console.error(err);
       }
     }
 
-    loadModel();
+    function switchModel() {
+      const selected = document.getElementById("modelSelect").value;
+      loadModel(selected, true);
+    }
+
+    loadModel("v1", false);
   </script>
 </body>
 </html>
