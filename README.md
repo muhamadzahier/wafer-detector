@@ -1,5 +1,7 @@
 # Wafer Defect Detector
 
+![Wafer Defect Detector demo](assets/ui_screenshot.png)
+
 A browser based semiconductor wafer defect detector. It runs two ONNX models locally in the browser with no backend server. The model is called WaferMoEFormer.
 
 Live Demo: https://muhamadzahier.github.io/wafer-detector/
@@ -69,8 +71,8 @@ Live Demo: https://muhamadzahier.github.io/wafer-detector/
 
 | Model | Exact Match | Macro F1 | INT8 Size | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| V1 | 98.75 percent | 100 percent | 1.20 MB | Synthetic test set |
-| V2 | 97.6 percent | 99.3 percent | 1.85 MB | Real MixedWM38 validation |
+| V1 | 98.75% | 100% | 1.20 MB | Synthetic test set |
+| V2 | 97.60% | 99.47% | 1.85 MB | Real MixedWM38 validation |
 
 V1 benchmark:
 
@@ -78,6 +80,14 @@ V1 benchmark:
 | :--- | :--- | :--- | :--- | :--- |
 | V1 FP32 | 4.13 MB | 3.02 ms | 331 wafers/sec | 1.0000 |
 | V1 INT8 | 1.20 MB | 4.84 ms | 207 wafers/sec | 1.0000 |
+
+V2 benchmark:
+
+| Model Format | File Size | CPU Latency | Speed | Exact Match | Macro F1 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| V2 INT8 | 1.85 MB | 8.66 ms | 115 wafers/sec | 97.60% | 99.47% |
+
+The V2 FP32 ONNX file is not included in the repository, so its latency is not listed.
 
 ![V1 and V2 benchmark](assets/model_v2/04_v1_vs_v2_benchmark.png)
 
@@ -100,14 +110,21 @@ V1 benchmark:
 | code/waferdetectormodelcode.ipynb | V1 notebook |
 | code/waferdetectormodelv2code.ipynb | V2 notebook |
 | assets/model_v2/ | V2 result images |
+| assets/ui_screenshot.png | Web app screenshot |
 | attention_maps.png | V1 attention sample |
 | LICENSE | Project license |
 
 ## Run Locally
 
-- The page is a static site
-- Serve the project folder with any static web server
-- Do not open index.html as a local file because the browser will block the model request
+Serve the project folder with any static web server.
+
+```
+python -m http.server 8000
+```
+
+Open http://localhost:8000
+
+Do not open index.html as a local file because the browser will block the model request.
 
 ## Data Source
 
