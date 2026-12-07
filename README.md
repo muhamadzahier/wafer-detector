@@ -119,9 +119,17 @@ The V2 FP32 ONNX file is not included in the repository, so its latency is not l
 
 ## Run Locally
 
-Serve the project folder with any static web server.
+Serve the project folder with the included Node.js static server:
 
+```bash
+npm start
 ```
+
+Open http://localhost:3000
+
+Or use Python's built-in static server:
+
+```bash
 python -m http.server 8000
 ```
 

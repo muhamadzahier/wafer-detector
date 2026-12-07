@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+
+# local dataset download
+archive.zip
+Wafer_Map_Datasets.npz
+data/

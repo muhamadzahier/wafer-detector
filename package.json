@@ -1,0 +1,10 @@
+{
+  "name": "wafer-detector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser-based semiconductor wafer defect detector powered by ONNX Runtime Web",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  }
+}
